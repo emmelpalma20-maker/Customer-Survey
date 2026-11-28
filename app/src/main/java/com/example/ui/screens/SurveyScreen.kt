@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import android.content.Intent
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -55,6 +58,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Badge
+import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.CloudDone
@@ -63,6 +67,7 @@ import androidx.compose.material.icons.filled.CloudSync
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.ListAlt
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Storefront
@@ -98,6 +103,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -106,6 +112,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
@@ -114,6 +121,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.local.SurveyEntity
+import com.example.model.Branch
 import com.example.model.ReasonCategory
 import com.example.model.Shift
 import com.example.model.SyncStatus
@@ -123,6 +131,8 @@ import com.example.ui.components.AdminPasswordDialog
 import com.example.ui.components.DirectNumberInputDialog
 import com.example.ui.components.ItemizedLogBottomSheet
 import com.example.ui.components.LaunchSplashOverlay
+import com.example.ui.components.PdfExportDialog
+import com.example.ui.components.PdfExportScope
 import com.example.ui.components.SavedRecordsSheet
 import com.example.ui.components.SettingsAndScriptDialog
 import com.example.ui.components.StartupDutyDialog
@@ -131,10 +141,18 @@ import com.example.ui.theme.AnimatedCounterText
 import com.example.ui.theme.AppMotion
 import com.example.ui.theme.pressScale
 import com.example.util.DateTimeUtils
+import com.example.util.SurveyPdfExporter
+import kotlinx.coroutines.launch
 
 private enum class ActiveTimePickerTarget {
     OPENING, CLOSING
 }
+
+private data class PdfExportRequest(
+    val initialScope: PdfExportScope,
+    val targetRecord: SurveyEntity,
+    val activeBranch: Branch
+)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -142,9 +160,59 @@ fun SurveyScreen(
     uiState: SurveyUiState,
     viewModel: SurveyViewModel
 ) {
+    val context = LocalContext.current
+    val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
     var timePickerTarget by remember { mutableStateOf<ActiveTimePickerTarget?>(null) }
+    var pdfExportRequest by remember { mutableStateOf<PdfExportRequest?>(null) }
+    var pendingSaveRecords by remember { mutableStateOf<List<SurveyEntity>?>(null) }
+    var isExportingPdf by remember { mutableStateOf(false) }
     val bottomSyncInteraction = remember { MutableInteractionSource() }
+    val bottomPdfInteraction = remember { MutableInteractionSource() }
+
+    val mergedAllRecords = remember(uiState.allSavedRecords, uiState.currentRecord) {
+        val active = uiState.currentRecord
+        val hasActiveInDb = uiState.allSavedRecords.any { it.id == active.id }
+        if (hasActiveInDb) {
+            uiState.allSavedRecords.map { if (it.id == active.id) active else it }
+        } else {
+            uiState.allSavedRecords
+        }
+    }
+
+    val createPdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/pdf")
+    ) { uri ->
+        val recordsToSave = pendingSaveRecords
+        pendingSaveRecords = null
+        if (uri == null || recordsToSave.isNullOrEmpty()) {
+            return@rememberLauncherForActivityResult
+        }
+        isExportingPdf = true
+        coroutineScope.launch {
+            val result = runCatching {
+                val stream = context.contentResolver.openOutputStream(uri)
+                    ?: error("Could not open destination file.")
+                stream.use { out ->
+                    SurveyPdfExporter.writePdfToOutputStream(recordsToSave, out).getOrThrow()
+                }
+            }
+            isExportingPdf = false
+            pdfExportRequest = null
+            result.fold(
+                onSuccess = { pageCount ->
+                    snackbarHostState.showSnackbar(
+                        "Saved PDF backup ($pageCount page${if (pageCount == 1) "" else "s"})."
+                    )
+                },
+                onFailure = { error ->
+                    snackbarHostState.showSnackbar(
+                        "PDF save failed: ${error.localizedMessage ?: "Unknown error"}"
+                    )
+                }
+            )
+        }
+    }
 
     LaunchedEffect(uiState.syncFeedbackMessage) {
         val message = uiState.syncFeedbackMessage
@@ -175,6 +243,7 @@ fun SurveyScreen(
                     uiState = uiState,
                     onChangeBranchOrDate = viewModel::openBranchDateDialog,
                     onSyncNow = viewModel::syncCurrentRecordNow,
+                    onOpenDashboard = viewModel::openDashboard,
                     onOpenHistory = viewModel::openSavedRecordsSheet,
                     onOpenSettings = viewModel::openSettingsDialog
                 )
@@ -286,20 +355,19 @@ fun SurveyScreen(
                             }
                         }
 
-                        // Bottom prominent Sync CTA
+                        // Bottom prominent Backup & Sync CTA
                         Surface(
                             shape = MaterialTheme.shapes.large,
                             color = MaterialTheme.colorScheme.surface,
                             border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
                         ) {
-                            Row(
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(16.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                Column(modifier = Modifier.weight(1f)) {
+                                Column(modifier = Modifier.fillMaxWidth()) {
                                     Text(
                                         text = "${uiState.session.branch.displayName} • ${uiState.session.transactionDate}",
                                         style = MaterialTheme.typography.titleSmall,
@@ -309,38 +377,79 @@ fun SurveyScreen(
                                         text = if (uiState.currentRecord.isSynced && uiState.currentRecord.lastSyncedAt != null) {
                                             "Last synced ${DateTimeUtils.formatTimestampShort(uiState.currentRecord.lastSyncedAt)}"
                                         } else {
-                                            "Saved locally in Room DB • Tap Sync Now to upload"
+                                            "Saved locally in Room DB • Tap Sync Now or Export PDF"
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Button(
-                                    onClick = viewModel::syncCurrentRecordNow,
-                                    enabled = !uiState.isSyncing,
-                                    interactionSource = bottomSyncInteraction,
-                                    shape = RoundedCornerShape(14.dp),
-                                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp),
-                                    modifier = Modifier
-                                        .pressScale(bottomSyncInteraction, pressedScale = 0.94f)
-                                        .testTag("bottom_sync_now_button")
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
                                 ) {
-                                    if (uiState.isSyncing) {
-                                        CircularProgressIndicator(
-                                            modifier = Modifier.size(16.dp),
-                                            strokeWidth = 2.dp,
-                                            color = MaterialTheme.colorScheme.onPrimary
-                                        )
-                                    } else {
+                                    FilledTonalButton(
+                                        onClick = {
+                                            pdfExportRequest = PdfExportRequest(
+                                                initialScope = PdfExportScope.CURRENT_SHIFT,
+                                                targetRecord = uiState.currentRecord,
+                                                activeBranch = uiState.session.branch
+                                            )
+                                        },
+                                        interactionSource = bottomPdfInteraction,
+                                        shape = RoundedCornerShape(14.dp),
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .pressScale(bottomPdfInteraction, pressedScale = 0.94f)
+                                            .testTag("bottom_export_pdf_button")
+                                    ) {
                                         Icon(
-                                            imageVector = Icons.Filled.Sync,
+                                            imageVector = Icons.Filled.PictureAsPdf,
                                             contentDescription = null,
                                             modifier = Modifier.size(18.dp)
                                         )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = stringResource(R.string.action_export_pdf),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
-                                    Spacer(modifier = Modifier.width(8.dp))
-                                    Text(stringResource(R.string.action_sync_now))
+
+                                    Button(
+                                        onClick = viewModel::syncCurrentRecordNow,
+                                        enabled = !uiState.isSyncing,
+                                        interactionSource = bottomSyncInteraction,
+                                        shape = RoundedCornerShape(14.dp),
+                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .height(48.dp)
+                                            .pressScale(bottomSyncInteraction, pressedScale = 0.94f)
+                                            .testTag("bottom_sync_now_button")
+                                    ) {
+                                        if (uiState.isSyncing) {
+                                            CircularProgressIndicator(
+                                                modifier = Modifier.size(16.dp),
+                                                strokeWidth = 2.dp,
+                                                color = MaterialTheme.colorScheme.onPrimary
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Filled.Sync,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = stringResource(R.string.action_sync_now),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -350,6 +459,35 @@ fun SurveyScreen(
                 }
             }
         }
+    }
+
+    // Branch Summary Dashboard View (slides smoothly over survey screen, preserves scroll state)
+    AnimatedVisibility(
+        visible = uiState.showDashboard,
+        enter = slideInHorizontally(
+            animationSpec = spring(
+                dampingRatio = Spring.DampingRatioNoBouncy,
+                stiffness = Spring.StiffnessMediumLow
+            )
+        ) { width -> width / 3 } + fadeIn(tween(240, easing = FastOutSlowInEasing)),
+        exit = slideOutHorizontally(
+            animationSpec = tween(200, easing = FastOutSlowInEasing)
+        ) { width -> width / 3 } + fadeOut(tween(180))
+    ) {
+        BranchDashboardScreen(
+            selectedBranch = uiState.dashboardBranch,
+            summary = uiState.dashboardSummary,
+            onSelectBranch = viewModel::selectDashboardBranch,
+            onOpenDate = viewModel::openDayFromDashboard,
+            onExportBranchPdf = {
+                pdfExportRequest = PdfExportRequest(
+                    initialScope = PdfExportScope.ACTIVE_BRANCH,
+                    targetRecord = uiState.currentRecord,
+                    activeBranch = uiState.dashboardBranch
+                )
+            },
+            onBack = viewModel::closeDashboard
+        )
     }
 
     // Full-bleed Knopper App-Opening Animation (Portrait & Landscape aware)
@@ -403,13 +541,76 @@ fun SurveyScreen(
     // Saved Local Records Bottom Sheet
     if (uiState.showSavedRecordsSheet) {
         SavedRecordsSheet(
-            records = uiState.allSavedRecords,
+            records = mergedAllRecords,
             unsyncedCount = uiState.unsyncedCount,
             isSyncing = uiState.isSyncing,
             onSelectRecord = viewModel::jumpToSavedRecord,
             onDeleteRecord = viewModel::deleteSavedRecord,
+            onExportAllPdf = {
+                viewModel.closeSavedRecordsSheet()
+                pdfExportRequest = PdfExportRequest(
+                    initialScope = PdfExportScope.ALL_RECORDS,
+                    targetRecord = uiState.currentRecord,
+                    activeBranch = uiState.session.branch
+                )
+            },
+            onExportSinglePdf = { record ->
+                viewModel.closeSavedRecordsSheet()
+                pdfExportRequest = PdfExportRequest(
+                    initialScope = PdfExportScope.CURRENT_SHIFT,
+                    targetRecord = record,
+                    activeBranch = Branch.fromDisplayName(record.branch)
+                )
+            },
             onSyncAllPending = viewModel::syncAllPendingNow,
             onDismiss = viewModel::closeSavedRecordsSheet
+        )
+    }
+
+    // PDF Backup Export Dialog (Save Locally via SAF or Share via FileProvider)
+    pdfExportRequest?.let { request ->
+        PdfExportDialog(
+            currentRecord = request.targetRecord,
+            activeBranch = request.activeBranch,
+            allRecords = mergedAllRecords,
+            initialScope = request.initialScope,
+            isExporting = isExportingPdf,
+            onSaveToDevice = { records, scopeLabel ->
+                pendingSaveRecords = records
+                createPdfLauncher.launch(SurveyPdfExporter.suggestFileName(scopeLabel))
+            },
+            onSharePdf = { records, scopeLabel ->
+                isExportingPdf = true
+                coroutineScope.launch {
+                    val fileName = SurveyPdfExporter.suggestFileName(scopeLabel)
+                    val uriResult = SurveyPdfExporter.generateShareablePdfUri(
+                        context = context,
+                        records = records,
+                        fileName = fileName
+                    )
+                    isExportingPdf = false
+                    pdfExportRequest = null
+                    uriResult.fold(
+                        onSuccess = { uri ->
+                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                                type = "application/pdf"
+                                putExtra(Intent.EXTRA_STREAM, uri)
+                                putExtra(Intent.EXTRA_SUBJECT, fileName)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                            }
+                            context.startActivity(
+                                Intent.createChooser(shareIntent, "Share Customer Survey PDF")
+                            )
+                        },
+                        onFailure = { error ->
+                            snackbarHostState.showSnackbar(
+                                "PDF export failed: ${error.localizedMessage ?: "Unknown error"}"
+                            )
+                        }
+                    )
+                }
+            },
+            onDismiss = { pdfExportRequest = null }
         )
     }
 
@@ -479,6 +680,7 @@ private fun SurveyTopHeader(
     uiState: SurveyUiState,
     onChangeBranchOrDate: () -> Unit,
     onSyncNow: () -> Unit,
+    onOpenDashboard: () -> Unit,
     onOpenHistory: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
@@ -558,6 +760,17 @@ private fun SurveyTopHeader(
                                 color = MaterialTheme.colorScheme.onPrimary
                             )
                         }
+                    }
+
+                    IconButton(
+                        onClick = onOpenDashboard,
+                        modifier = Modifier.testTag("open_dashboard_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.BarChart,
+                            contentDescription = stringResource(R.string.action_open_dashboard),
+                            tint = MaterialTheme.colorScheme.onPrimary
+                        )
                     }
 
                     IconButton(

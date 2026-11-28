@@ -7,6 +7,8 @@ import com.example.data.SurveyRepository
 import com.example.data.SyncOutcome
 import com.example.data.local.SurveyEntity
 import com.example.model.Branch
+import com.example.model.BranchDashboardSummary
+import com.example.model.BranchSummaryAggregator
 import com.example.model.ReasonCategory
 import com.example.model.Shift
 import com.example.model.SyncStatus
@@ -48,9 +50,14 @@ data class SurveyUiState(
     val showAdminPasswordDialog: Boolean = false,
     val showSettingsDialog: Boolean = false,
     val showSavedRecordsSheet: Boolean = false,
+    val showDashboard: Boolean = false,
+    val dashboardBranch: Branch = Branch.MEDTRUST,
     val endpointUrls: Map<Branch, String> = Branch.entries.associateWith { it.defaultEndpointUrl },
     val allSavedRecords: List<SurveyEntity> = emptyList()
 ) {
+    val dashboardSummary: BranchDashboardSummary
+        get() = BranchSummaryAggregator.aggregate(dashboardBranch, allSavedRecords)
+
     val syncStatus: SyncStatus
         get() = when {
             isSyncing -> SyncStatus.SYNCING
@@ -77,6 +84,8 @@ class SurveyViewModel(
     private val _showAdminPasswordDialog = MutableStateFlow(false)
     private val _showSettingsDialog = MutableStateFlow(false)
     private val _showSavedRecordsSheet = MutableStateFlow(false)
+    private val _showDashboard = MutableStateFlow(false)
+    private val _dashboardBranch = MutableStateFlow(Branch.MEDTRUST)
     private val _salesStaffDraft = MutableStateFlow<Pair<String, String>?>(null)
     private val _optimisticRecord = MutableStateFlow<SurveyEntity?>(null)
     private var salesStaffSaveJob: Job? = null
@@ -152,23 +161,35 @@ class SurveyViewModel(
         UiFlags(showSplash, showStartup, isInitial, syncing, feedback, sheetCategory)
     }
 
+    private val dashboardStateFlow = combine(
+        _showDashboard,
+        _dashboardBranch
+    ) { showDash, dashBranch ->
+        showDash to dashBranch
+    }
+
     private val modalFlagsFlow = combine(
         _showAdminPasswordDialog,
         _showSettingsDialog,
         _showSavedRecordsSheet,
-        repository.endpointUrlsFlow,
+        dashboardStateFlow,
+        repository.endpointUrlsFlow
+    ) { showAdminPwd, showSettings, showHistory, dashState, urls ->
+        ModalData(
+            showAdminPassword = showAdminPwd,
+            showSettings = showSettings,
+            showHistory = showHistory,
+            showDashboard = dashState.first,
+            dashboardBranch = dashState.second,
+            urls = urls
+        )
+    }
+
+    private val recordsMetaFlow = combine(
         repository.allRecordsFlow,
         repository.unsyncedCountFlow
-    ) { values ->
-        val showAdminPwd = values[0] as Boolean
-        val showSettings = values[1] as Boolean
-        val showHistory = values[2] as Boolean
-        @Suppress("UNCHECKED_CAST")
-        val urls = values[3] as Map<Branch, String>
-        @Suppress("UNCHECKED_CAST")
-        val allRecords = values[4] as List<SurveyEntity>
-        val unsyncedCount = values[5] as Int
-        ModalData(showAdminPwd, showSettings, showHistory, urls, allRecords, unsyncedCount)
+    ) { allRecords, unsyncedCount ->
+        allRecords to unsyncedCount
     }
 
     val uiState: StateFlow<SurveyUiState> = combine(
@@ -176,16 +197,12 @@ class SurveyViewModel(
         currentRecordFlow,
         dayShiftsFlow,
         networkMonitor.isOnline,
-        uiFlagsFlow,
-        modalFlagsFlow
-    ) { values ->
-        val session = values[0] as DutySession
-        val record = values[1] as SurveyEntity
-        @Suppress("UNCHECKED_CAST")
-        val shiftSyncMap = values[2] as Map<Shift, Boolean>
-        val online = values[3] as Boolean
-        val flags = values[4] as UiFlags
-        val modal = values[5] as ModalData
+        combine(uiFlagsFlow, modalFlagsFlow, recordsMetaFlow) { flags, modal, recordsMeta ->
+            Triple(flags, modal, recordsMeta)
+        }
+    ) { session, record, shiftSyncMap, online, combined ->
+        val (flags, modal, recordsMeta) = combined
+        val (allRecords, unsyncedCount) = recordsMeta
 
         SurveyUiState(
             showLaunchSplash = flags.showSplash,
@@ -196,14 +213,16 @@ class SurveyViewModel(
             shiftSyncStatusMap = shiftSyncMap,
             isOnline = online,
             isSyncing = flags.isSyncing,
-            unsyncedCount = modal.unsyncedCount,
+            unsyncedCount = unsyncedCount,
             syncFeedbackMessage = flags.feedback,
             activeItemSheetCategory = flags.sheetCategory,
             showAdminPasswordDialog = modal.showAdminPassword,
             showSettingsDialog = modal.showSettings,
             showSavedRecordsSheet = modal.showHistory,
+            showDashboard = modal.showDashboard,
+            dashboardBranch = modal.dashboardBranch,
             endpointUrls = modal.urls,
-            allSavedRecords = modal.allRecords
+            allSavedRecords = allRecords
         )
     }.stateIn(
         scope = viewModelScope,
@@ -224,9 +243,9 @@ class SurveyViewModel(
         val showAdminPassword: Boolean,
         val showSettings: Boolean,
         val showHistory: Boolean,
-        val urls: Map<Branch, String>,
-        val allRecords: List<SurveyEntity>,
-        val unsyncedCount: Int
+        val showDashboard: Boolean,
+        val dashboardBranch: Branch,
+        val urls: Map<Branch, String>
     )
 
     fun completeLaunchSplash() {
@@ -460,6 +479,35 @@ class SurveyViewModel(
 
     fun closeSavedRecordsSheet() {
         _showSavedRecordsSheet.value = false
+    }
+
+    fun openDashboard() {
+        flushSalesStaffDraftAsync()
+        _dashboardBranch.value = _session.value.branch
+        _showDashboard.value = true
+    }
+
+    fun closeDashboard() {
+        _showDashboard.value = false
+    }
+
+    fun selectDashboardBranch(branch: Branch) {
+        _dashboardBranch.value = branch
+    }
+
+    fun openDayFromDashboard(branch: Branch, transactionDate: String) {
+        val currentShift = _session.value.shift
+        _session.value = DutySession(
+            branch = branch,
+            transactionDate = transactionDate,
+            shift = currentShift
+        )
+        _showDashboard.value = false
+        _showStartupDialog.value = false
+        _isInitialStartup.value = false
+        viewModelScope.launch {
+            repository.ensureRecordExists(branch, transactionDate, currentShift)
+        }
     }
 
     fun saveEndpointOverrides(overrides: Map<Branch, String>) {

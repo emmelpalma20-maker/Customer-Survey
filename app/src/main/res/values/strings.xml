@@ -102,4 +102,27 @@
     <string name="action_delete">Delete</string>
     <string name="action_cancel">Cancel</string>
     <string name="cd_launch_splash">Knopper launch screen</string>
+
+    <!-- Branch Summary Dashboard -->
+    <string name="action_open_dashboard">Branch Summary Dashboard</string>
+    <string name="cd_dashboard_back">Back to survey</string>
+    <string name="dashboard_title">Branch Summary</string>
+    <string name="dashboard_subtitle">Aggregated foot traffic across all recorded days</string>
+    <string name="dashboard_conversion_rate">Overall Purchase Conversion</string>
+    <string name="dashboard_daily_trend">Daily Foot Traffic Trend</string>
+    <string name="dashboard_by_shift">Totals by Shift</string>
+    <string name="dashboard_reasons_summary">Non-Purchase Reasons</string>
+    <string name="dashboard_daily_ledger">Day-by-Day Breakdown</string>
+    <string name="dashboard_empty_title">No records for %1$s yet</string>
+    <string name="dashboard_empty_subtitle">Start logging foot traffic counts for this branch and they will automatically aggregate here across all dates and shifts.</string>
+
+    <!-- PDF Backup Export -->
+    <string name="action_export_pdf">Export PDF</string>
+    <string name="pdf_export_title">Export PDF Backup</string>
+    <string name="pdf_export_subtitle">Formatted as the official Customer Survey Report</string>
+    <string name="pdf_scope_current_shift">Current Shift Only</string>
+    <string name="pdf_scope_active_branch">%1$s — All Recorded Shifts</string>
+    <string name="pdf_scope_all_records">All Locally Saved Records</string>
+    <string name="pdf_action_save">Save File</string>
+    <string name="pdf_action_share">Share PDF</string>
 </resources>

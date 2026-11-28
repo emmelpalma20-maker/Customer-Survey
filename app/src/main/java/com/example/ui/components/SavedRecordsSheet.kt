@@ -28,6 +28,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.PictureAsPdf
 import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Sync
 import androidx.compose.material.icons.filled.WarningAmber
@@ -35,6 +36,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -69,6 +71,8 @@ fun SavedRecordsSheet(
     isSyncing: Boolean,
     onSelectRecord: (SurveyEntity) -> Unit,
     onDeleteRecord: (SurveyEntity) -> Unit,
+    onExportAllPdf: () -> Unit,
+    onExportSinglePdf: (SurveyEntity) -> Unit,
     onSyncAllPending: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -87,42 +91,69 @@ fun SavedRecordsSheet(
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 20.dp)
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column {
-                    Text(
-                        text = stringResource(R.string.history_title),
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                        text = "${records.size} saved locally • $unsyncedCount pending sync",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
+            Column(modifier = Modifier.fillMaxWidth()) {
+                Text(
+                    text = stringResource(R.string.history_title),
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "${records.size} saved locally • $unsyncedCount pending sync",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
 
-                if (unsyncedCount > 0) {
-                    Button(
-                        onClick = onSyncAllPending,
-                        enabled = !isSyncing,
+            if (records.isNotEmpty()) {
+                Spacer(modifier = Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FilledTonalButton(
+                        onClick = onExportAllPdf,
                         shape = RoundedCornerShape(12.dp),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                        modifier = Modifier.testTag("sync_all_pending_button")
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(48.dp)
+                            .testTag("history_export_pdf_button")
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.Sync,
+                            imageVector = Icons.Filled.PictureAsPdf,
                             contentDescription = null,
                             modifier = Modifier.size(16.dp)
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = stringResource(R.string.history_sync_all),
+                            text = stringResource(R.string.action_export_pdf),
                             style = MaterialTheme.typography.labelMedium
                         )
+                    }
+
+                    if (unsyncedCount > 0) {
+                        Button(
+                            onClick = onSyncAllPending,
+                            enabled = !isSyncing,
+                            shape = RoundedCornerShape(12.dp),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(48.dp)
+                                .testTag("sync_all_pending_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Sync,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = stringResource(R.string.history_sync_all),
+                                style = MaterialTheme.typography.labelMedium
+                            )
+                        }
                     }
                 }
             }
@@ -153,6 +184,7 @@ fun SavedRecordsSheet(
                         SavedRecordRow(
                             record = record,
                             onClick = { onSelectRecord(record) },
+                            onExportPdf = { onExportSinglePdf(record) },
                             onRequestDelete = { recordPendingDelete = record },
                             modifier = Modifier.animateItem(
                                 fadeInSpec = tween(220),
@@ -185,10 +217,12 @@ fun SavedRecordsSheet(
 private fun SavedRecordRow(
     record: SurveyEntity,
     onClick: () -> Unit,
+    onExportPdf: () -> Unit,
     onRequestDelete: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val interactionSource = remember { MutableInteractionSource() }
+    val pdfInteraction = remember { MutableInteractionSource() }
     val deleteInteraction = remember { MutableInteractionSource() }
 
     Surface(
@@ -207,22 +241,41 @@ private fun SavedRecordRow(
             .testTag("saved_record_${record.id}")
     ) {
         Box(modifier = Modifier.fillMaxWidth()) {
-            // Delete icon positioned cleanly at the top-right corner of the entry box
-            IconButton(
-                onClick = onRequestDelete,
-                interactionSource = deleteInteraction,
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .size(48.dp)
-                    .pressScale(deleteInteraction, pressedScale = 0.88f)
-                    .testTag("delete_saved_record_${record.id}")
+            // Top-right action icons: PDF export alongside the top-right corner delete icon
+            Row(
+                modifier = Modifier.align(Alignment.TopEnd),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = Icons.Filled.DeleteOutline,
-                    contentDescription = stringResource(R.string.cd_delete_record),
-                    tint = MaterialTheme.colorScheme.error,
-                    modifier = Modifier.size(20.dp)
-                )
+                IconButton(
+                    onClick = onExportPdf,
+                    interactionSource = pdfInteraction,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .pressScale(pdfInteraction, pressedScale = 0.88f)
+                        .testTag("export_pdf_record_${record.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.PictureAsPdf,
+                        contentDescription = stringResource(R.string.action_export_pdf),
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(19.dp)
+                    )
+                }
+                IconButton(
+                    onClick = onRequestDelete,
+                    interactionSource = deleteInteraction,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .pressScale(deleteInteraction, pressedScale = 0.88f)
+                        .testTag("delete_saved_record_${record.id}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.DeleteOutline,
+                        contentDescription = stringResource(R.string.cd_delete_record),
+                        tint = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
 
             Column(
@@ -231,11 +284,11 @@ private fun SavedRecordRow(
                     .padding(start = 14.dp, top = 12.dp, bottom = 12.dp, end = 14.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                // Header row leaves right clearance for the top-right delete icon
+                // Header row leaves right clearance for the top-right PDF & delete icons
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(end = 40.dp),
+                        .padding(end = 88.dp),
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -262,7 +315,7 @@ private fun SavedRecordRow(
                     text = "${record.transactionDate} • Entered: ${record.pumasok} | Bought: ${record.bumili} | No Buy: ${record.hindiBumili}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(end = 36.dp)
+                    modifier = Modifier.padding(end = 84.dp)
                 )
 
                 Row(
