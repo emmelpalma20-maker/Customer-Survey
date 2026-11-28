@@ -122,6 +122,7 @@ import com.example.ui.SurveyViewModel
 import com.example.ui.components.AdminPasswordDialog
 import com.example.ui.components.DirectNumberInputDialog
 import com.example.ui.components.ItemizedLogBottomSheet
+import com.example.ui.components.LaunchSplashOverlay
 import com.example.ui.components.SavedRecordsSheet
 import com.example.ui.components.SettingsAndScriptDialog
 import com.example.ui.components.StartupDutyDialog
@@ -153,6 +154,7 @@ fun SurveyScreen(
         }
     }
 
+    Box(modifier = Modifier.fillMaxSize()) {
     Scaffold(
         containerColor = MaterialTheme.colorScheme.background,
         contentWindowInsets = WindowInsets.safeDrawing,
@@ -350,8 +352,15 @@ fun SurveyScreen(
         }
     }
 
-    // Startup / Branch & Date Selection Modal
-    if (uiState.showStartupDialog) {
+    // Full-bleed Knopper App-Opening Animation (Portrait & Landscape aware)
+    LaunchSplashOverlay(
+        visible = uiState.showLaunchSplash,
+        onAnimationFinished = viewModel::completeLaunchSplash
+    )
+    }
+
+    // Startup / Branch & Date Selection Modal (appears smoothly right after launch splash finishes)
+    if (uiState.showStartupDialog && !uiState.showLaunchSplash) {
         StartupDutyDialog(
             initialBranch = uiState.session.branch,
             initialDate = uiState.session.transactionDate,

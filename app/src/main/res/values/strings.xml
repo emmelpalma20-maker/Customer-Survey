@@ -101,4 +101,5 @@
     <string name="delete_record_unsynced_warning">Warning: This record has unsynced local data that has not been uploaded to Google Sheets yet.</string>
     <string name="action_delete">Delete</string>
     <string name="action_cancel">Cancel</string>
+    <string name="cd_launch_splash">Knopper launch screen</string>
 </resources>

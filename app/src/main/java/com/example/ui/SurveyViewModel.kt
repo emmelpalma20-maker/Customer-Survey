@@ -30,6 +30,7 @@ data class DutySession(
 )
 
 data class SurveyUiState(
+    val showLaunchSplash: Boolean = true,
     val showStartupDialog: Boolean = true,
     val isInitialStartup: Boolean = true,
     val session: DutySession = DutySession(),
@@ -67,6 +68,7 @@ class SurveyViewModel(
 ) : ViewModel() {
 
     private val _session = MutableStateFlow(DutySession())
+    private val _showLaunchSplash = MutableStateFlow(true)
     private val _showStartupDialog = MutableStateFlow(true)
     private val _isInitialStartup = MutableStateFlow(true)
     private val _isSyncing = MutableStateFlow(false)
@@ -133,14 +135,21 @@ class SurveyViewModel(
             initialValue = emptyMap()
         )
 
-    private val uiFlagsFlow = combine(
+    private val startupFlagsFlow = combine(
+        _showLaunchSplash,
         _showStartupDialog,
-        _isInitialStartup,
+        _isInitialStartup
+    ) { showSplash, showStartup, isInitial ->
+        Triple(showSplash, showStartup, isInitial)
+    }
+
+    private val uiFlagsFlow = combine(
+        startupFlagsFlow,
         _isSyncing,
         _syncFeedbackMessage,
         _activeItemSheetCategory
-    ) { showStartup, isInitial, syncing, feedback, sheetCategory ->
-        UiFlags(showStartup, isInitial, syncing, feedback, sheetCategory)
+    ) { (showSplash, showStartup, isInitial), syncing, feedback, sheetCategory ->
+        UiFlags(showSplash, showStartup, isInitial, syncing, feedback, sheetCategory)
     }
 
     private val modalFlagsFlow = combine(
@@ -179,6 +188,7 @@ class SurveyViewModel(
         val modal = values[5] as ModalData
 
         SurveyUiState(
+            showLaunchSplash = flags.showSplash,
             showStartupDialog = flags.showStartup,
             isInitialStartup = flags.isInitial,
             session = session,
@@ -202,6 +212,7 @@ class SurveyViewModel(
     )
 
     private data class UiFlags(
+        val showSplash: Boolean,
         val showStartup: Boolean,
         val isInitial: Boolean,
         val isSyncing: Boolean,
@@ -217,6 +228,10 @@ class SurveyViewModel(
         val allRecords: List<SurveyEntity>,
         val unsyncedCount: Int
     )
+
+    fun completeLaunchSplash() {
+        _showLaunchSplash.value = false
+    }
 
     fun confirmDutySelection(branch: Branch, transactionDate: String) {
         flushSalesStaffDraftAsync()
