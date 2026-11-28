@@ -267,6 +267,20 @@ class SurveyViewModel(
         _isInitialStartup.value = false
     }
 
+    fun deleteSavedRecord(record: SurveyEntity) {
+        if (_salesStaffDraft.value?.first == record.id) {
+            salesStaffSaveJob?.cancel()
+            _salesStaffDraft.value = null
+        }
+        if (_optimisticRecord.value?.id == record.id) {
+            _optimisticRecord.value = null
+        }
+        viewModelScope.launch {
+            repository.deleteRecord(record.id)
+            _syncFeedbackMessage.value = "Deleted ${record.branch} (${record.shift} • ${record.transactionDate})."
+        }
+    }
+
     fun updateSalesStaff(name: String) {
         val base = currentRecordFlow.value
         _salesStaffDraft.value = base.id to name

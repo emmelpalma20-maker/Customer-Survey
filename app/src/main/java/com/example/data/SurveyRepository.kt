@@ -80,6 +80,10 @@ class SurveyRepository(
         endpointPreferences.resetToDefaults()
     }
 
+    suspend fun deleteRecord(recordId: String) {
+        surveyDao.deleteRecordById(recordId)
+    }
+
     fun enqueueBackgroundSync(specificRecordId: String? = null) {
         val constraints = Constraints.Builder()
             .setRequiredNetworkType(NetworkType.CONNECTED)

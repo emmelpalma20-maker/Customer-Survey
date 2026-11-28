@@ -398,6 +398,7 @@ fun SurveyScreen(
             unsyncedCount = uiState.unsyncedCount,
             isSyncing = uiState.isSyncing,
             onSelectRecord = viewModel::jumpToSavedRecord,
+            onDeleteRecord = viewModel::deleteSavedRecord,
             onSyncAllPending = viewModel::syncAllPendingNow,
             onDismiss = viewModel::closeSavedRecordsSheet
         )

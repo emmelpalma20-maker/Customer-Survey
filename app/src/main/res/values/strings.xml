@@ -95,4 +95,10 @@
     <string name="history_title">Local Duty Records</string>
     <string name="history_empty">No saved shift records yet.</string>
     <string name="history_sync_all">Sync All Pending</string>
+    <string name="cd_delete_record">Delete local duty record</string>
+    <string name="delete_record_dialog_title">Delete Duty Record?</string>
+    <string name="delete_record_dialog_message">Are you sure you want to permanently delete the local record for %1$s — %2$s shift (%3$s)? This action cannot be undone.</string>
+    <string name="delete_record_unsynced_warning">Warning: This record has unsynced local data that has not been uploaded to Google Sheets yet.</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_cancel">Cancel</string>
 </resources>
