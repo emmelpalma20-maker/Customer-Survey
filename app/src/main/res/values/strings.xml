@@ -1,0 +1,98 @@
+<resources>
+    <string name="app_name">Customer Survey</string>
+
+    <!-- Startup Branch Selection Dialog -->
+    <string name="startup_dialog_title">Select the branch where you are on duty</string>
+    <string name="startup_dialog_subtitle">Choose your branch outlet and transaction date before starting your tally.</string>
+    <string name="startup_branch_label">Branch Outlet</string>
+    <string name="startup_date_label">Transaction Date (MM-dd-yyyy)</string>
+    <string name="startup_date_placeholder">MM-dd-yyyy</string>
+    <string name="startup_confirm_button">Confirm / Start Duty</string>
+    <string name="startup_select_date_cd">Pick transaction date</string>
+    <string name="startup_date_required_error">Please enter a valid date (MM-dd-yyyy)</string>
+
+    <!-- Top Bar & Sync Status -->
+    <string name="sync_status_offline">Offline - Saved Locally</string>
+    <string name="sync_status_pending">Saved Locally - Pending Sync</string>
+    <string name="sync_status_syncing">Syncing...</string>
+    <string name="sync_status_synced">Synced to Google Sheets</string>
+    <string name="sync_status_error">Sync Failed - Saved Locally</string>
+    <string name="action_sync_now">Sync Now</string>
+    <string name="action_change_branch">Change Branch / Date</string>
+    <string name="action_settings">Endpoint Settings &amp; Script</string>
+    <string name="action_saved_history">Saved Records</string>
+
+    <!-- Shift Selector -->
+    <string name="shift_morning">MORNING</string>
+    <string name="shift_mid">MID</string>
+    <string name="shift_night">NIGHT</string>
+
+    <!-- Section A: Shift & Header Details -->
+    <string name="section_shift_header">Shift &amp; Duty Details</string>
+    <string name="label_branch_outlet">Branch Outlet</string>
+    <string name="label_transaction_date">Transaction Date</string>
+    <string name="label_sales_staff">Sales Staff on Duty</string>
+    <string name="placeholder_sales_staff">Enter staff full name</string>
+    <string name="label_opening_time">Opening Time</string>
+    <string name="label_closing_time">Closing Time</string>
+    <string name="placeholder_select_time">Tap to pick time</string>
+
+    <!-- Section B: Foot Traffic Tally -->
+    <string name="section_foot_traffic">Customer Foot Traffic Tally</string>
+    <string name="label_pumasok">PUMASOK</string>
+    <string name="subtitle_pumasok">Total Entered</string>
+    <string name="label_bumili">BUMILI</string>
+    <string name="subtitle_bumili">Purchased</string>
+    <string name="label_hindi_bumili">HINDI BUMILI</string>
+    <string name="subtitle_hindi_bumili">Did Not Buy</string>
+    <string name="label_auto_compute_pumasok">Auto-compute PUMASOK = BUMILI + HINDI BUMILI</string>
+    <string name="label_manual_override_active">Manual override enabled</string>
+    <string name="warning_tally_mismatch">Note: PUMASOK (%1$d) differs from BUMILI + HINDI BUMILI (%2$d)</string>
+    <string name="cd_increment">Increase %1$s</string>
+    <string name="cd_decrement">Decrease %1$s</string>
+
+    <!-- Section C: Reasons for Not Buying -->
+    <string name="section_reasons">Reasons for Not Buying</string>
+    <string name="section_reasons_subtitle">Track quantities and up to 20 itemized notes per category (Rows 33–52)</string>
+    <string name="reason_out_of_stock">Out Of Stock</string>
+    <string name="reason_price_issues">Price Issues</string>
+    <string name="reason_no_money">Don\'t have enough money</string>
+    <string name="reason_canvass">Canvass</string>
+    <string name="action_log_items">Items (%1$d/20)</string>
+    <string name="warning_reasons_mismatch">Reason totals (%1$d) vs HINDI BUMILI (%2$d)</string>
+
+    <!-- Itemized Log Bottom Sheet -->
+    <string name="item_sheet_title">%1$s — Itemized Log</string>
+    <string name="item_sheet_subtitle">Maps to Google Sheet %1$s (max 20 entries)</string>
+    <string name="item_input_placeholder">Type item name or remark…</string>
+    <string name="item_add_button">Add</string>
+    <string name="item_empty_state">No itemized remarks logged yet. Add specific product names or customer notes above.</string>
+    <string name="item_limit_reached">Maximum of 20 entries reached (Rows 33–52).</string>
+    <string name="cd_delete_item">Remove item</string>
+    <string name="action_done">Done</string>
+
+    <!-- Settings & Apps Script Dialog -->
+    <string name="settings_title">Branch Endpoints &amp; Apps Script</string>
+    <string name="settings_urls_tab">Web App URLs</string>
+    <string name="settings_script_tab">Code.gs</string>
+    <string name="settings_urls_hint">Each branch syncs directly to its dedicated Google Apps Script Web App URL. Edit below to override defaults.</string>
+    <string name="settings_reset_defaults">Reset Defaults</string>
+    <string name="settings_save">Save URLs</string>
+    <string name="settings_copy_script">Copy Code.gs</string>
+    <string name="settings_script_copied">Code.gs copied to clipboard</string>
+    <string name="settings_script_hint">Paste this script into Extensions → Apps Script in each branch\'s Google Sheet, then Deploy as a Web App (Execute as: Me, Access: Anyone).</string>
+
+    <!-- Admin Password Dialog -->
+    <string name="admin_password_title">Admin Access Required</string>
+    <string name="admin_password_subtitle">Enter the admin password to access endpoint settings and Apps Script.</string>
+    <string name="admin_password_label">Admin Password</string>
+    <string name="admin_password_error">Incorrect password. Please try again.</string>
+    <string name="admin_password_unlock">Unlock</string>
+    <string name="cd_show_password">Show password</string>
+    <string name="cd_hide_password">Hide password</string>
+
+    <!-- Saved Records Sheet -->
+    <string name="history_title">Local Duty Records</string>
+    <string name="history_empty">No saved shift records yet.</string>
+    <string name="history_sync_all">Sync All Pending</string>
+</resources>

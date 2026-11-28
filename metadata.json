@@ -1,0 +1,6 @@
+{
+  "name": "Customer Survey",
+  "description": "Offline-first retail branch customer foot traffic tally and non-purchase reason survey app with automatic and manual Google Sheets synchronization.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
