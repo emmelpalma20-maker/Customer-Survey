@@ -1,6 +1,8 @@
 package com.example.ui.screens
 
+import android.content.ClipData
 import android.content.Intent
+import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
@@ -68,6 +70,7 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.ListAlt
 import androidx.compose.material.icons.filled.PictureAsPdf
+import androidx.compose.material.icons.filled.Print
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Storefront
@@ -99,12 +102,14 @@ import androidx.compose.material3.TimePicker
 import androidx.compose.material3.rememberTimePickerState
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -119,6 +124,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import com.example.CustomerSurveyApplication
 import com.example.R
 import com.example.data.local.SurveyEntity
 import com.example.model.Branch
@@ -141,6 +147,9 @@ import com.example.ui.theme.AnimatedCounterText
 import com.example.ui.theme.AppMotion
 import com.example.ui.theme.pressScale
 import com.example.util.DateTimeUtils
+import com.example.util.DirectPrintResult
+import com.example.util.ExportFormat
+import com.example.util.PrinterConnectionState
 import com.example.util.SurveyPdfExporter
 import kotlinx.coroutines.launch
 
@@ -163,12 +172,26 @@ fun SurveyScreen(
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+    val printerManager = remember(context) {
+        (context.applicationContext as CustomerSurveyApplication).networkPrinterManager
+    }
+    val printerState by printerManager.connectionState.collectAsStateWithLifecycle()
+
+    DisposableEffect(printerManager) {
+        printerManager.startAutoDiscovery()
+        onDispose {
+            printerManager.stopAutoDiscovery()
+        }
+    }
+
     var timePickerTarget by remember { mutableStateOf<ActiveTimePickerTarget?>(null) }
     var pdfExportRequest by remember { mutableStateOf<PdfExportRequest?>(null) }
     var pendingSaveRecords by remember { mutableStateOf<List<SurveyEntity>?>(null) }
     var isExportingPdf by remember { mutableStateOf(false) }
+    var isPrinting by remember { mutableStateOf(false) }
     val bottomSyncInteraction = remember { MutableInteractionSource() }
     val bottomPdfInteraction = remember { MutableInteractionSource() }
+    val bottomPrintInteraction = remember { MutableInteractionSource() }
 
     val mergedAllRecords = remember(uiState.allSavedRecords, uiState.currentRecord) {
         val active = uiState.currentRecord
@@ -180,37 +203,98 @@ fun SurveyScreen(
         }
     }
 
-    val createPdfLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.CreateDocument("application/pdf")
-    ) { uri ->
+    fun handleSafWrite(uri: Uri?, format: ExportFormat) {
         val recordsToSave = pendingSaveRecords
         pendingSaveRecords = null
-        if (uri == null || recordsToSave.isNullOrEmpty()) {
-            return@rememberLauncherForActivityResult
-        }
+        if (uri == null || recordsToSave.isNullOrEmpty()) return
         isExportingPdf = true
         coroutineScope.launch {
             val result = runCatching {
                 val stream = context.contentResolver.openOutputStream(uri)
                     ?: error("Could not open destination file.")
                 stream.use { out ->
-                    SurveyPdfExporter.writePdfToOutputStream(recordsToSave, out).getOrThrow()
+                    if (format == ExportFormat.PDF) {
+                        SurveyPdfExporter.writePdfToOutputStream(recordsToSave, out).getOrThrow()
+                    } else {
+                        SurveyPdfExporter.writeImageToOutputStream(
+                            record = recordsToSave.first(),
+                            format = format,
+                            outputStream = out
+                        ).getOrThrow()
+                    }
                 }
             }
             isExportingPdf = false
             pdfExportRequest = null
             result.fold(
-                onSuccess = { pageCount ->
-                    snackbarHostState.showSnackbar(
-                        "Saved PDF backup ($pageCount page${if (pageCount == 1) "" else "s"})."
-                    )
+                onSuccess = { count ->
+                    val detail = if (format == ExportFormat.PDF) {
+                        "$count page${if (count == 1) "" else "s"}"
+                    } else {
+                        "1 ${format.label} image"
+                    }
+                    snackbarHostState.showSnackbar("Saved ${format.label} backup ($detail).")
                 },
                 onFailure = { error ->
                     snackbarHostState.showSnackbar(
-                        "PDF save failed: ${error.localizedMessage ?: "Unknown error"}"
+                        "${format.label} save failed: ${error.localizedMessage ?: "Unknown error"}"
                     )
                 }
             )
+        }
+    }
+
+    val createPdfLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/pdf")
+    ) { uri -> handleSafWrite(uri, ExportFormat.PDF) }
+
+    val createPngLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("image/png")
+    ) { uri -> handleSafWrite(uri, ExportFormat.PNG) }
+
+    val createJpgLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("image/jpeg")
+    ) { uri -> handleSafWrite(uri, ExportFormat.JPG) }
+
+    fun openSystemPrintDialog(records: List<SurveyEntity>, scopeLabel: String) {
+        pdfExportRequest = null
+        SurveyPdfExporter.printRecords(context, records, scopeLabel).onFailure { error ->
+            coroutineScope.launch {
+                snackbarHostState.showSnackbar(
+                    "Print failed: ${error.localizedMessage ?: "Unknown error"}"
+                )
+            }
+        }
+    }
+
+    fun triggerPrint(records: List<SurveyEntity>, scopeLabel: String) {
+        if (isPrinting) return
+        isPrinting = true
+        coroutineScope.launch {
+            val directResult = printerManager.printToDefaultPrinter(records, scopeLabel)
+            isPrinting = false
+            when (directResult) {
+                is DirectPrintResult.Success -> {
+                    pdfExportRequest = null
+                    snackbarHostState.showSnackbar(
+                        "Sent ${directResult.pageCount} page${if (directResult.pageCount == 1) "" else "s"} to ${directResult.printer.displayName} (${directResult.printer.hostAddress})."
+                    )
+                }
+                is DirectPrintResult.PrinterUnavailable -> {
+                    pdfExportRequest = null
+                    snackbarHostState.showSnackbar(
+                        "${directResult.reason} Opening Android Print…"
+                    )
+                    SurveyPdfExporter.printRecords(context, records, scopeLabel)
+                }
+                is DirectPrintResult.Failed -> {
+                    pdfExportRequest = null
+                    snackbarHostState.showSnackbar(
+                        "Direct print failed (${directResult.reason}). Opening Android Print…"
+                    )
+                    SurveyPdfExporter.printRecords(context, records, scopeLabel)
+                }
+            }
         }
     }
 
@@ -377,7 +461,7 @@ fun SurveyScreen(
                                         text = if (uiState.currentRecord.isSynced && uiState.currentRecord.lastSyncedAt != null) {
                                             "Last synced ${DateTimeUtils.formatTimestampShort(uiState.currentRecord.lastSyncedAt)}"
                                         } else {
-                                            "Saved locally in Room DB • Tap Sync Now or Export PDF"
+                                            "Saved locally in Room DB • Sync, Export PDF/Image, or Print"
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -386,7 +470,8 @@ fun SurveyScreen(
 
                                 Row(
                                     modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     FilledTonalButton(
                                         onClick = {
@@ -398,7 +483,7 @@ fun SurveyScreen(
                                         },
                                         interactionSource = bottomPdfInteraction,
                                         shape = RoundedCornerShape(14.dp),
-                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                                         modifier = Modifier
                                             .weight(1f)
                                             .height(48.dp)
@@ -418,12 +503,54 @@ fun SurveyScreen(
                                         )
                                     }
 
+                                    val isDefaultPrinterReady = printerState is PrinterConnectionState.Connected
+                                    FilledTonalIconButton(
+                                        onClick = {
+                                            val active = uiState.currentRecord
+                                            triggerPrint(
+                                                records = listOf(active),
+                                                scopeLabel = "${active.branch}_${active.transactionDate}_${active.shift}"
+                                            )
+                                        },
+                                        enabled = !isPrinting,
+                                        interactionSource = bottomPrintInteraction,
+                                        shape = RoundedCornerShape(14.dp),
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .pressScale(bottomPrintInteraction, pressedScale = 0.92f)
+                                            .testTag("bottom_print_button")
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            if (isPrinting) {
+                                                CircularProgressIndicator(
+                                                    modifier = Modifier.size(18.dp),
+                                                    strokeWidth = 2.dp
+                                                )
+                                            } else {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Print,
+                                                    contentDescription = stringResource(R.string.cd_print_report),
+                                                    modifier = Modifier.size(20.dp)
+                                                )
+                                            }
+                                            if (isDefaultPrinterReady && !isPrinting) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .align(Alignment.TopEnd)
+                                                        .size(8.dp)
+                                                        .clip(CircleShape)
+                                                        .background(MaterialTheme.colorScheme.secondary)
+                                                )
+                                            }
+                                        }
+                                    }
+
                                     Button(
                                         onClick = viewModel::syncCurrentRecordNow,
                                         enabled = !uiState.isSyncing,
                                         interactionSource = bottomSyncInteraction,
                                         shape = RoundedCornerShape(14.dp),
-                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 12.dp),
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
                                         modifier = Modifier
                                             .weight(1f)
                                             .height(48.dp)
@@ -567,7 +694,7 @@ fun SurveyScreen(
         )
     }
 
-    // PDF Backup Export Dialog (Save Locally via SAF or Share via FileProvider)
+    // Export & Print Backup Dialog (PDF / PNG / JPG + Save Locally / Share / EPSON L5290 Auto-Print)
     pdfExportRequest?.let { request ->
         PdfExportDialog(
             currentRecord = request.targetRecord,
@@ -575,40 +702,101 @@ fun SurveyScreen(
             allRecords = mergedAllRecords,
             initialScope = request.initialScope,
             isExporting = isExportingPdf,
-            onSaveToDevice = { records, scopeLabel ->
-                pendingSaveRecords = records
-                createPdfLauncher.launch(SurveyPdfExporter.suggestFileName(scopeLabel))
+            isPrinting = isPrinting,
+            printerState = printerState,
+            onRescanPrinter = printerManager::rescanNow,
+            onSaveToDevice = { records, scopeLabel, format ->
+                if (format == ExportFormat.PDF) {
+                    pendingSaveRecords = records
+                    createPdfLauncher.launch(SurveyPdfExporter.suggestFileName(scopeLabel, format))
+                } else if (records.size == 1) {
+                    pendingSaveRecords = records
+                    val suggested = SurveyPdfExporter.suggestFileName(scopeLabel, format)
+                    if (format == ExportFormat.PNG) {
+                        createPngLauncher.launch(suggested)
+                    } else {
+                        createJpgLauncher.launch(suggested)
+                    }
+                } else {
+                    // Multi-record PNG/JPG: save all images cleanly into Pictures/CustomerSurvey
+                    isExportingPdf = true
+                    coroutineScope.launch {
+                        val saveResult = SurveyPdfExporter.saveImagesToDeviceGallery(
+                            context = context,
+                            records = records,
+                            format = format
+                        )
+                        isExportingPdf = false
+                        pdfExportRequest = null
+                        saveResult.fold(
+                            onSuccess = { (count, folderLabel) ->
+                                snackbarHostState.showSnackbar(
+                                    "Saved $count ${format.label} images to $folderLabel."
+                                )
+                            },
+                            onFailure = { error ->
+                                snackbarHostState.showSnackbar(
+                                    "${format.label} save failed: ${error.localizedMessage ?: "Unknown error"}"
+                                )
+                            }
+                        )
+                    }
+                }
             },
-            onSharePdf = { records, scopeLabel ->
+            onShareFile = { records, scopeLabel, format ->
                 isExportingPdf = true
                 coroutineScope.launch {
-                    val fileName = SurveyPdfExporter.suggestFileName(scopeLabel)
-                    val uriResult = SurveyPdfExporter.generateShareablePdfUri(
+                    val uriResult = SurveyPdfExporter.generateShareableUris(
                         context = context,
                         records = records,
-                        fileName = fileName
+                        scopeLabel = scopeLabel,
+                        format = format
                     )
                     isExportingPdf = false
                     pdfExportRequest = null
                     uriResult.fold(
-                        onSuccess = { uri ->
-                            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                                type = "application/pdf"
-                                putExtra(Intent.EXTRA_STREAM, uri)
-                                putExtra(Intent.EXTRA_SUBJECT, fileName)
-                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                        onSuccess = { uris ->
+                            val subject = SurveyPdfExporter.suggestFileName(scopeLabel, format)
+                            val shareIntent = if (uris.size == 1) {
+                                Intent(Intent.ACTION_SEND).apply {
+                                    type = format.mimeType
+                                    putExtra(Intent.EXTRA_STREAM, uris.first())
+                                    putExtra(Intent.EXTRA_SUBJECT, subject)
+                                    clipData = ClipData.newRawUri(subject, uris.first())
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
+                            } else {
+                                val clip = ClipData.newRawUri(subject, uris.first()).apply {
+                                    uris.drop(1).forEach { addItem(ClipData.Item(it)) }
+                                }
+                                Intent(Intent.ACTION_SEND_MULTIPLE).apply {
+                                    type = format.mimeType
+                                    putParcelableArrayListExtra(Intent.EXTRA_STREAM, ArrayList(uris))
+                                    putExtra(Intent.EXTRA_SUBJECT, subject)
+                                    clipData = clip
+                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                }
                             }
                             context.startActivity(
-                                Intent.createChooser(shareIntent, "Share Customer Survey PDF")
+                                Intent.createChooser(
+                                    shareIntent,
+                                    "Share Customer Survey ${format.label}"
+                                )
                             )
                         },
                         onFailure = { error ->
                             snackbarHostState.showSnackbar(
-                                "PDF export failed: ${error.localizedMessage ?: "Unknown error"}"
+                                "${format.label} export failed: ${error.localizedMessage ?: "Unknown error"}"
                             )
                         }
                     )
                 }
+            },
+            onPrintRecords = { records, scopeLabel ->
+                triggerPrint(records, scopeLabel)
+            },
+            onSystemPrintFallback = { records, scopeLabel ->
+                openSystemPrintDialog(records, scopeLabel)
             },
             onDismiss = { pdfExportRequest = null }
         )

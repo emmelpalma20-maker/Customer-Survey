@@ -1,6 +1,10 @@
 package com.example.util
 
+import android.app.Activity
+import android.content.ContentValues
 import android.content.Context
+import android.content.ContextWrapper
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -8,11 +12,23 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.pdf.PdfDocument
 import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.CancellationSignal
+import android.os.Environment
+import android.os.ParcelFileDescriptor
+import android.print.PageRange
+import android.print.PrintAttributes
+import android.print.PrintDocumentAdapter
+import android.print.PrintDocumentInfo
+import android.print.PrintManager
+import android.provider.MediaStore
 import androidx.core.content.FileProvider
 import com.example.data.local.SurveyEntity
 import com.example.model.Shift
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.OutputStream
@@ -20,11 +36,22 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+enum class ExportFormat(
+    val label: String,
+    val extension: String,
+    val mimeType: String
+) {
+    PDF("PDF", "pdf", "application/pdf"),
+    PNG("PNG", "png", "image/png"),
+    JPG("JPG", "jpg", "image/jpeg")
+}
+
 object SurveyPdfExporter {
 
     // Standard US Letter page at 72 DPI (612 x 792 pt) for crisp printing and sharing
     private const val PAGE_WIDTH = 612
     private const val PAGE_HEIGHT = 792
+    private const val IMAGE_SCALE = 2.5f // 1530 x 1980 px crisp high-resolution PNG/JPG
     private const val MARGIN_X = 28f
     private const val MARGIN_TOP = 26f
     private const val MARGIN_BOTTOM = 26f
@@ -44,14 +71,72 @@ object SurveyPdfExporter {
     private val COLOR_TEXT_DARK = Color.parseColor("#111111")
     private val COLOR_TEXT_MUTED = Color.parseColor("#5F6368")
 
-    fun suggestFileName(scopeLabel: String): String {
-        val safeScope = scopeLabel
+    fun suggestFileName(
+        scopeLabel: String,
+        format: ExportFormat = ExportFormat.PDF
+    ): String {
+        val safeScope = sanitizeSegment(scopeLabel).ifBlank { "All_Records" }
+        val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+        return "Customer_Survey_${safeScope}_$stamp.${format.extension}"
+    }
+
+    private fun suggestRecordImageFileName(
+        record: SurveyEntity,
+        index: Int,
+        format: ExportFormat,
+        stamp: String
+    ): String {
+        val branch = sanitizeSegment(record.branch)
+        val date = sanitizeSegment(record.transactionDate)
+        val shift = sanitizeSegment(record.shift)
+        return "Customer_Survey_${branch}_${date}_${shift}_${index + 1}_$stamp.${format.extension}"
+    }
+
+    private fun sanitizeSegment(raw: String): String {
+        return raw
             .replace(Regex("[^A-Za-z0-9_-]"), "_")
             .replace(Regex("_+"), "_")
             .trim('_')
-            .ifBlank { "All_Records" }
-        val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
-        return "Customer_Survey_${safeScope}_$stamp.pdf"
+    }
+
+    suspend fun renderRecordsToPdfBytes(
+        records: List<SurveyEntity>
+    ): Result<ByteArray> = withContext(Dispatchers.IO) {
+        runCatching {
+            val ordered = sortRecordsForReport(records)
+            require(ordered.isNotEmpty()) { "No records available to print." }
+            val baos = ByteArrayOutputStream()
+            val pdf = buildPdfDocument(ordered)
+            try {
+                pdf.writeTo(baos)
+                baos.flush()
+            } finally {
+                pdf.close()
+            }
+            baos.toByteArray()
+        }
+    }
+
+    suspend fun renderRecordsToJpegBytesList(
+        records: List<SurveyEntity>
+    ): Result<List<ByteArray>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val ordered = sortRecordsForReport(records)
+            require(ordered.isNotEmpty()) { "No records available to print." }
+            val exportTimestamp = SimpleDateFormat("MMM dd, yyyy hh:mm a", Locale.US).format(Date())
+            ordered.mapIndexed { idx, record ->
+                val bitmap = renderRecordToBitmap(record, idx + 1, ordered.size, exportTimestamp)
+                try {
+                    val baos = ByteArrayOutputStream()
+                    require(bitmap.compress(Bitmap.CompressFormat.JPEG, 95, baos)) {
+                        "Failed to render page ${idx + 1} for printer."
+                    }
+                    baos.toByteArray()
+                } finally {
+                    bitmap.recycle()
+                }
+            }
+        }
     }
 
     suspend fun writePdfToOutputStream(
@@ -72,11 +157,129 @@ object SurveyPdfExporter {
         }
     }
 
-    suspend fun generateShareablePdfUri(
+    suspend fun writeImageToOutputStream(
+        record: SurveyEntity,
+        format: ExportFormat,
+        outputStream: OutputStream
+    ): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(format == ExportFormat.PNG || format == ExportFormat.JPG) {
+                "Unsupported image format: ${format.label}"
+            }
+            val exportTimestamp = SimpleDateFormat("MMM dd, yyyy hh:mm a", Locale.US).format(Date())
+            val bitmap = renderRecordToBitmap(
+                record = record,
+                pageNumber = 1,
+                totalPages = 1,
+                exportTimestamp = exportTimestamp
+            )
+            try {
+                val compressFormat = if (format == ExportFormat.PNG) {
+                    Bitmap.CompressFormat.PNG
+                } else {
+                    Bitmap.CompressFormat.JPEG
+                }
+                val quality = if (format == ExportFormat.PNG) 100 else 95
+                val ok = bitmap.compress(compressFormat, quality, outputStream)
+                require(ok) { "Failed to encode ${format.label} image." }
+                outputStream.flush()
+            } finally {
+                bitmap.recycle()
+            }
+            1
+        }
+    }
+
+    /**
+     * Saves one or more report images locally without dangerous storage permissions.
+     * On Android 10+ (API 29+) saves directly into Pictures/CustomerSurvey via MediaStore.
+     * On Android 7-9 falls back to app-specific Pictures/CustomerSurvey directory.
+     */
+    suspend fun saveImagesToDeviceGallery(
         context: Context,
         records: List<SurveyEntity>,
-        fileName: String
-    ): Result<Uri> = withContext(Dispatchers.IO) {
+        format: ExportFormat
+    ): Result<Pair<Int, String>> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(format == ExportFormat.PNG || format == ExportFormat.JPG) {
+                "Unsupported image format: ${format.label}"
+            }
+            val ordered = sortRecordsForReport(records)
+            require(ordered.isNotEmpty()) { "No records available to export." }
+
+            val exportTimestamp = SimpleDateFormat("MMM dd, yyyy hh:mm a", Locale.US).format(Date())
+            val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+            val compressFormat = if (format == ExportFormat.PNG) {
+                Bitmap.CompressFormat.PNG
+            } else {
+                Bitmap.CompressFormat.JPEG
+            }
+            val quality = if (format == ExportFormat.PNG) 100 else 95
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val resolver = context.contentResolver
+                val relativePath = "${Environment.DIRECTORY_PICTURES}/CustomerSurvey"
+                ordered.forEachIndexed { idx, record ->
+                    val fileName = suggestRecordImageFileName(record, idx, format, stamp)
+                    val values = ContentValues().apply {
+                        put(MediaStore.Images.Media.DISPLAY_NAME, fileName)
+                        put(MediaStore.Images.Media.MIME_TYPE, format.mimeType)
+                        put(MediaStore.Images.Media.RELATIVE_PATH, relativePath)
+                        put(MediaStore.Images.Media.IS_PENDING, 1)
+                    }
+                    val itemUri = resolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+                        ?: error("Could not create image file in Pictures.")
+                    val bitmap = renderRecordToBitmap(record, idx + 1, ordered.size, exportTimestamp)
+                    try {
+                        val out = resolver.openOutputStream(itemUri)
+                            ?: error("Could not write image file.")
+                        out.use { stream ->
+                            require(bitmap.compress(compressFormat, quality, stream)) {
+                                "Failed to encode ${format.label} image."
+                            }
+                            stream.flush()
+                        }
+                        values.clear()
+                        values.put(MediaStore.Images.Media.IS_PENDING, 0)
+                        resolver.update(itemUri, values, null, null)
+                    } catch (e: Throwable) {
+                        resolver.delete(itemUri, null, null)
+                        throw e
+                    } finally {
+                        bitmap.recycle()
+                    }
+                }
+                ordered.size to "Pictures/CustomerSurvey"
+            } else {
+                val baseDir = context.getExternalFilesDir(Environment.DIRECTORY_PICTURES)
+                    ?: context.filesDir
+                val targetDir = File(baseDir, "CustomerSurvey").apply { mkdirs() }
+                ordered.forEachIndexed { idx, record ->
+                    val fileName = suggestRecordImageFileName(record, idx, format, stamp)
+                    val outFile = File(targetDir, fileName)
+                    val bitmap = renderRecordToBitmap(record, idx + 1, ordered.size, exportTimestamp)
+                    try {
+                        FileOutputStream(outFile).use { fos ->
+                            require(bitmap.compress(compressFormat, quality, fos)) {
+                                "Failed to encode ${format.label} image."
+                            }
+                            fos.flush()
+                        }
+                    } finally {
+                        bitmap.recycle()
+                    }
+                }
+                ordered.size to "App Pictures/CustomerSurvey"
+            }
+        }
+    }
+
+    suspend fun generateShareableUris(
+        context: Context,
+        records: List<SurveyEntity>,
+        scopeLabel: String,
+        format: ExportFormat
+    ): Result<List<Uri>> = withContext(Dispatchers.IO) {
         runCatching {
             val ordered = sortRecordsForReport(records)
             require(ordered.isNotEmpty()) { "No records available to export." }
@@ -87,21 +290,203 @@ object SurveyPdfExporter {
                     file.delete()
                 }
             }
-            val outFile = File(exportDir, fileName)
-            val pdf = buildPdfDocument(ordered)
+
+            if (format == ExportFormat.PDF) {
+                val fileName = suggestFileName(scopeLabel, ExportFormat.PDF)
+                val outFile = File(exportDir, fileName)
+                val pdf = buildPdfDocument(ordered)
+                try {
+                    FileOutputStream(outFile).use { fos ->
+                        pdf.writeTo(fos)
+                        fos.flush()
+                    }
+                } finally {
+                    pdf.close()
+                }
+                listOf(
+                    FileProvider.getUriForFile(
+                        context,
+                        "${context.packageName}.fileprovider",
+                        outFile
+                    )
+                )
+            } else {
+                val exportTimestamp = SimpleDateFormat("MMM dd, yyyy hh:mm a", Locale.US).format(Date())
+                val stamp = SimpleDateFormat("yyyyMMdd_HHmm", Locale.US).format(Date())
+                val compressFormat = if (format == ExportFormat.PNG) {
+                    Bitmap.CompressFormat.PNG
+                } else {
+                    Bitmap.CompressFormat.JPEG
+                }
+                val quality = if (format == ExportFormat.PNG) 100 else 95
+
+                ordered.mapIndexed { idx, record ->
+                    val fileName = suggestRecordImageFileName(record, idx, format, stamp)
+                    val outFile = File(exportDir, fileName)
+                    val bitmap = renderRecordToBitmap(record, idx + 1, ordered.size, exportTimestamp)
+                    try {
+                        FileOutputStream(outFile).use { fos ->
+                            require(bitmap.compress(compressFormat, quality, fos)) {
+                                "Failed to encode ${format.label} image."
+                            }
+                            fos.flush()
+                        }
+                    } finally {
+                        bitmap.recycle()
+                    }
+                    FileProvider.getUriForFile(
+                        context,
+                        "${context.packageName}.fileprovider",
+                        outFile
+                    )
+                }
+            }
+        }
+    }
+
+    /**
+     * Opens Android's native Print preview & printer chooser for the selected survey records.
+     */
+    fun printRecords(
+        context: Context,
+        records: List<SurveyEntity>,
+        scopeLabel: String
+    ): Result<Unit> = runCatching {
+        val ordered = sortRecordsForReport(records)
+        require(ordered.isNotEmpty()) { "No records available to print." }
+        val activity = context.findActivity()
+            ?: error("Printing requires an active screen context.")
+        val printManager = activity.getSystemService(Context.PRINT_SERVICE) as? PrintManager
+            ?: error("Print service is unavailable on this device.")
+
+        val jobName = "Customer Survey Report - ${sanitizeSegment(scopeLabel).replace('_', ' ')}"
+        val fileName = suggestFileName(scopeLabel, ExportFormat.PDF)
+        val attributes = PrintAttributes.Builder()
+            .setMediaSize(PrintAttributes.MediaSize.NA_LETTER)
+            .setColorMode(PrintAttributes.COLOR_MODE_COLOR)
+            .build()
+
+        printManager.print(
+            jobName,
+            SurveyPrintDocumentAdapter(
+                records = ordered,
+                fileName = fileName
+            ),
+            attributes
+        )
+    }
+
+    private fun Context.findActivity(): Activity? {
+        var current: Context? = this
+        while (current is ContextWrapper) {
+            if (current is Activity) return current
+            current = current.baseContext
+        }
+        return current as? Activity
+    }
+
+    private fun renderRecordToBitmap(
+        record: SurveyEntity,
+        pageNumber: Int,
+        totalPages: Int,
+        exportTimestamp: String
+    ): Bitmap {
+        val widthPx = (PAGE_WIDTH * IMAGE_SCALE).toInt()
+        val heightPx = (PAGE_HEIGHT * IMAGE_SCALE).toInt()
+        val bitmap = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        canvas.scale(IMAGE_SCALE, IMAGE_SCALE)
+        drawSurveyReportPage(
+            canvas = canvas,
+            record = record,
+            pageNumber = pageNumber,
+            totalPages = totalPages,
+            exportTimestamp = exportTimestamp
+        )
+        return bitmap
+    }
+
+    private class SurveyPrintDocumentAdapter(
+        private val records: List<SurveyEntity>,
+        private val fileName: String
+    ) : PrintDocumentAdapter() {
+
+        override fun onLayout(
+            oldAttributes: PrintAttributes?,
+            newAttributes: PrintAttributes?,
+            cancellationSignal: CancellationSignal?,
+            callback: LayoutResultCallback,
+            extras: Bundle?
+        ) {
+            if (cancellationSignal?.isCanceled == true) {
+                callback.onLayoutCancelled()
+                return
+            }
+            val info = PrintDocumentInfo.Builder(fileName)
+                .setContentType(PrintDocumentInfo.CONTENT_TYPE_DOCUMENT)
+                .setPageCount(records.size)
+                .build()
+            callback.onLayoutFinished(info, true)
+        }
+
+        override fun onWrite(
+            pages: Array<out PageRange>,
+            destination: ParcelFileDescriptor,
+            cancellationSignal: CancellationSignal?,
+            callback: WriteResultCallback
+        ) {
+            val exportTimestamp = SimpleDateFormat("MMM dd, yyyy hh:mm a", Locale.US).format(Date())
+            val document = PdfDocument()
             try {
-                FileOutputStream(outFile).use { fos ->
-                    pdf.writeTo(fos)
+                val includedIndices = mutableListOf<Int>()
+                records.forEachIndexed { index, record ->
+                    if (cancellationSignal?.isCanceled == true) {
+                        callback.onWriteCancelled()
+                        return
+                    }
+                    if (isPageInRanges(index, pages)) {
+                        val pageInfo = PdfDocument.PageInfo.Builder(PAGE_WIDTH, PAGE_HEIGHT, index + 1).create()
+                        val page = document.startPage(pageInfo)
+                        drawSurveyReportPage(
+                            canvas = page.canvas,
+                            record = record,
+                            pageNumber = index + 1,
+                            totalPages = records.size,
+                            exportTimestamp = exportTimestamp
+                        )
+                        document.finishPage(page)
+                        includedIndices.add(index)
+                    }
+                }
+
+                if (cancellationSignal?.isCanceled == true) {
+                    callback.onWriteCancelled()
+                    return
+                }
+
+                FileOutputStream(destination.fileDescriptor).use { fos ->
+                    document.writeTo(fos)
                     fos.flush()
                 }
+
+                val writtenRanges = if (includedIndices.isEmpty()) {
+                    emptyArray()
+                } else {
+                    arrayOf(PageRange(includedIndices.first(), includedIndices.last()))
+                }
+                callback.onWriteFinished(writtenRanges)
+            } catch (e: Throwable) {
+                callback.onWriteFailed(e.localizedMessage ?: "Failed to render printable document.")
             } finally {
-                pdf.close()
+                document.close()
             }
-            FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.fileprovider",
-                outFile
-            )
+        }
+
+        private fun isPageInRanges(pageIndex: Int, ranges: Array<out PageRange>): Boolean {
+            if (ranges.isEmpty()) return true
+            return ranges.any { range ->
+                range == PageRange.ALL_PAGES || (pageIndex >= range.start && pageIndex <= range.end)
+            }
         }
     }
 

@@ -116,13 +116,24 @@
     <string name="dashboard_empty_title">No records for %1$s yet</string>
     <string name="dashboard_empty_subtitle">Start logging foot traffic counts for this branch and they will automatically aggregate here across all dates and shifts.</string>
 
-    <!-- PDF Backup Export -->
-    <string name="action_export_pdf">Export PDF</string>
-    <string name="pdf_export_title">Export PDF Backup</string>
-    <string name="pdf_export_subtitle">Formatted as the official Customer Survey Report</string>
+    <!-- Backup Export & Print (PDF / PNG / JPG) -->
+    <string name="action_export_pdf">Export / Print</string>
+    <string name="action_print">Print Report</string>
+    <string name="cd_print_report">Print Customer Survey Report</string>
+    <string name="pdf_export_title">Export &amp; Print Backup</string>
+    <string name="pdf_export_subtitle">Official Customer Survey Report (PDF, PNG, JPG or Print)</string>
+    <string name="export_format_label">File Format</string>
+    <string name="export_scope_label">Records to Include</string>
     <string name="pdf_scope_current_shift">Current Shift Only</string>
     <string name="pdf_scope_active_branch">%1$s — All Recorded Shifts</string>
     <string name="pdf_scope_all_records">All Locally Saved Records</string>
-    <string name="pdf_action_save">Save File</string>
-    <string name="pdf_action_share">Share PDF</string>
+    <string name="pdf_action_save">Save Locally</string>
+    <string name="pdf_action_share">Share %1$s</string>
+    <string name="printer_default_label">Default Printer</string>
+    <string name="printer_default_name">EPSON L5290 Series</string>
+    <string name="printer_status_searching">Searching Wi-Fi network…</string>
+    <string name="printer_status_connected">Auto-connected • %1$s</string>
+    <string name="printer_status_not_found">Connect to same Wi-Fi to auto-print</string>
+    <string name="printer_action_rescan">Rescan Wi-Fi for printer</string>
+    <string name="printer_action_system_dialog">More Print Options</string>
 </resources>
