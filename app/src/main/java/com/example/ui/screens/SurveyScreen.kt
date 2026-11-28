@@ -307,7 +307,7 @@ fun SurveyScreen(
                                         text = if (uiState.currentRecord.isSynced && uiState.currentRecord.lastSyncedAt != null) {
                                             "Last synced ${DateTimeUtils.formatTimestampShort(uiState.currentRecord.lastSyncedAt)}"
                                         } else {
-                                            "Saved locally in Room DB • Auto-sync active"
+                                            "Saved locally in Room DB • Tap Sync Now to upload"
                                         },
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant

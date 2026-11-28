@@ -76,19 +76,29 @@ class SurveyViewModel(
     private val _showSettingsDialog = MutableStateFlow(false)
     private val _showSavedRecordsSheet = MutableStateFlow(false)
     private val _salesStaffDraft = MutableStateFlow<Pair<String, String>?>(null)
+    private val _optimisticRecord = MutableStateFlow<SurveyEntity?>(null)
     private var salesStaffSaveJob: Job? = null
 
     private val currentRecordFlow: StateFlow<SurveyEntity> = _session
         .flatMapLatest { session ->
             combine(
                 repository.observeRecord(session.branch, session.transactionDate, session.shift),
+                _optimisticRecord,
                 _salesStaffDraft
-            ) { entity, staffDraft ->
-                val base = entity ?: SurveyEntity.createEmpty(
+            ) { entity, optimistic, staffDraft ->
+                val persisted = entity ?: SurveyEntity.createEmpty(
                     session.branch,
                     session.transactionDate,
                     session.shift
                 )
+                val base = if (optimistic != null &&
+                    optimistic.id == persisted.id &&
+                    optimistic.lastModifiedAt >= persisted.lastModifiedAt
+                ) {
+                    optimistic
+                } else {
+                    persisted
+                }
                 if (staffDraft != null && staffDraft.first == base.id) {
                     val hasDraftChange = staffDraft.second != base.salesStaffOnDuty
                     base.copy(
@@ -282,7 +292,7 @@ class SurveyViewModel(
     }
 
     fun setAutoComputePumasok(enabled: Boolean) {
-        mutateCurrentRecord { record ->
+        mutateCurrentRecord(scheduleAutoSync = false) { record ->
             val updatedPumasok = if (enabled) record.bumili + record.hindiBumili else record.pumasok
             record.copy(
                 autoComputePumasok = enabled,
@@ -293,7 +303,7 @@ class SurveyViewModel(
 
     fun updatePumasok(newValue: Int) {
         val safeValue = newValue.coerceAtLeast(0)
-        mutateCurrentRecord { record ->
+        mutateCurrentRecord(scheduleAutoSync = false) { record ->
             record.copy(
                 pumasok = safeValue,
                 autoComputePumasok = false
@@ -303,7 +313,7 @@ class SurveyViewModel(
 
     fun updateBumili(newValue: Int) {
         val safeValue = newValue.coerceAtLeast(0)
-        mutateCurrentRecord { record ->
+        mutateCurrentRecord(scheduleAutoSync = false) { record ->
             val updatedPumasok = if (record.autoComputePumasok) {
                 safeValue + record.hindiBumili
             } else {
@@ -318,7 +328,7 @@ class SurveyViewModel(
 
     fun updateHindiBumili(newValue: Int) {
         val safeValue = newValue.coerceAtLeast(0)
-        mutateCurrentRecord { record ->
+        mutateCurrentRecord(scheduleAutoSync = false) { record ->
             val updatedPumasok = if (record.autoComputePumasok) {
                 record.bumili + safeValue
             } else {
@@ -528,10 +538,19 @@ class SurveyViewModel(
     ) {
         salesStaffSaveJob?.cancel()
         val base = currentRecordFlow.value
-        val updated = transform(base)
+        val now = System.currentTimeMillis()
+        val updated = transform(base).copy(
+            isSynced = false,
+            lastModifiedAt = now,
+            lastSyncError = null
+        )
+        _optimisticRecord.value = updated
         viewModelScope.launch {
             repository.saveLocally(updated, scheduleAutoSync = scheduleAutoSync)
             clearDraftIfUnchanged(updated.id, updated.salesStaffOnDuty)
+            if (_optimisticRecord.value?.lastModifiedAt == now) {
+                _optimisticRecord.value = null
+            }
         }
     }
 
